@@ -28,7 +28,7 @@ var (
 	bucketMeta      = []byte("meta")
 	bucketAudit     = []byte("audit")
 
-	allBuckets = [][]byte{bucketKeys, bucketLedger, bucketLedgerIDs, bucketCounters, bucketPrices, bucketMeta, bucketAudit}
+	allBuckets = [][]byte{bucketKeys, bucketLedger, bucketLedgerIDs, bucketCounters, bucketPrices, bucketMeta, bucketAudit, bucketCombos}
 
 	// ErrNotFound is returned when a key or price does not exist.
 	ErrNotFound = errors.New("not found")

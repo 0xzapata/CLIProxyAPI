@@ -42,6 +42,8 @@ type Gateway struct {
 	throttle *failedAuthThrottle
 	admin    *Admin
 	limiter  *Limiter
+	combos   *comboSet
+	engine   *gin.Engine
 
 	// bodyNeeded lets later stages ask the middleware to buffer the body.
 	bodyNeeded func(*Key) bool
@@ -113,7 +115,13 @@ func New(cfg *Config) (*Gateway, error) {
 	g.limiter = newLimiter(g)
 	g.limiter.load()
 	g.ledger.AddListener(g.limiter)
-	g.bodyNeeded = func(k *Key) bool { return k.Limits.needsBody() }
+	g.combos, err = newComboSet(store)
+	if err != nil {
+		g.ledger.Close()
+		_ = store.Close()
+		return nil, fmt.Errorf("gateway: load combos: %w", err)
+	}
+	g.bodyNeeded = func(k *Key) bool { return k.Limits.needsBody() || g.combos.any() }
 	if cfg.BootstrapEnabled() {
 		if err = g.bootstrapAdmin(); err != nil {
 			g.Close()
@@ -164,6 +172,7 @@ func (g *Gateway) Config() *Config { return g.cfg }
 func (g *Gateway) ServerOptions() []api.ServerOption {
 	opts := []api.ServerOption{api.WithMiddleware(g.authMiddleware())}
 	opts = append(opts, api.WithRouterConfigurator(func(e *gin.Engine, _ *handlers.BaseAPIHandler, _ *config.Config) {
+		g.engine = e
 		if g.cfg.HTTPEnabled() {
 			g.registerAdminRoutes(e)
 		}

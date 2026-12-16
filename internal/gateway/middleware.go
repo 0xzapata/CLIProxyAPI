@@ -151,6 +151,10 @@ func clientAddr(c *gin.Context) netip.Addr {
 // authMiddleware checks gateway keys on API routes.
 func (g *Gateway) authMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if in := innerFromContext(c.Request.Context()); in != nil {
+			g.innerMiddleware(c, in)
+			return
+		}
 		if !isGuardedPath(c.Request.URL.Path) || c.Request.Method == http.MethodOptions {
 			c.Next()
 			return
@@ -213,6 +217,12 @@ func (g *Gateway) authMiddleware() gin.HandlerFunc {
 				return
 			}
 			p.Model, p.Body = model, body
+			if g.combos != nil && model != "" {
+				if combo := g.combos.lookup(model); combo != nil {
+					g.startCombo(c, p, combo)
+					return
+				}
+			}
 			if restricted {
 				if model == "" {
 					if hasBody(c.Request, body) {
@@ -407,6 +417,10 @@ func errorBody(path string, status int, code, message string) any {
 			t = "rate_limit_error"
 		case http.StatusRequestEntityTooLarge:
 			t = "request_too_large"
+		default:
+			if status >= 500 {
+				t = "api_error"
+			}
 		}
 		return gin.H{"type": "error", "error": gin.H{"type": t, "message": message, "code": code}}
 	case strings.HasPrefix(path, "/v1beta"):
@@ -422,6 +436,10 @@ func errorBody(path string, status int, code, message string) any {
 			t = "rate_limit_error"
 		case http.StatusServiceUnavailable:
 			t = "server_error"
+		default:
+			if status >= 500 {
+				t = "server_error"
+			}
 		}
 		return gin.H{"error": gin.H{"message": message, "type": t, "code": code}}
 	}

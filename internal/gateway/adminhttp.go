@@ -178,6 +178,37 @@ func (g *Gateway) registerAdminRoutes(e *gin.Engine) {
 		v, err := a.SetPrice(adminCaller(c), in)
 		g.respond(c, "pricing.set", http.StatusOK, v, err)
 	})
+	r.GET("/combos", func(c *gin.Context) {
+		v, err := a.ListCombos(adminCaller(c))
+		g.respond(c, "combos.list", http.StatusOK, gin.H{"combos": v}, err)
+	})
+	r.GET("/combos/:name", func(c *gin.Context) {
+		v, err := a.GetCombo(adminCaller(c), c.Param("name"))
+		g.respond(c, "combos.get", http.StatusOK, v, err)
+	})
+	r.PUT("/combos/:name", func(c *gin.Context) {
+		var in Combo
+		if err := bindJSON(c, &in); err != nil {
+			g.respond(c, "combos.save", 0, nil, err)
+			return
+		}
+		if in.Name != "" && !strings.EqualFold(in.Name, c.Param("name")) {
+			g.respond(c, "combos.save", 0, nil, &InputError{Msg: "the name in the body does not match the URL"})
+			return
+		}
+		in.Name = c.Param("name")
+		in.UpdatedAt, in.UpdatedBy = time.Time{}, ""
+		v, err := a.SaveCombo(adminCaller(c), in)
+		g.respond(c, "combos.save", http.StatusOK, v, err)
+	})
+	r.DELETE("/combos/:name", func(c *gin.Context) {
+		err := a.DeleteCombo(adminCaller(c), c.Param("name"), c.Query("confirm") == "true")
+		g.respond(c, "combos.delete", http.StatusOK, gin.H{"deleted": c.Param("name")}, err)
+	})
+	r.GET("/combos/:name/resolve", func(c *gin.Context) {
+		v, err := a.ResolveCombo(adminCaller(c), c.Param("name"), c.Query("key"))
+		g.respond(c, "combos.resolve", http.StatusOK, v, err)
+	})
 	r.DELETE("/prices", func(c *gin.Context) {
 		err := a.DeletePrice(adminCaller(c), c.Query("model"), c.Query("confirm") == "true")
 		g.respond(c, "pricing.delete", http.StatusOK, gin.H{"deleted": c.Query("model")}, err)

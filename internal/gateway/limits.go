@@ -113,7 +113,7 @@ func (w *window) waitFor(sec int64, tokens bool, used, need, limit int64) time.D
 // hold reserves estimated spend for one request.
 type hold struct {
 	keyID    string
-	trace    string
+	traces   []string
 	cost     Pico
 	tokens   int64
 	inflight bool
@@ -338,10 +338,7 @@ func (l *Limiter) AdmitTraced(k *Key, model string, body []byte, trace string) (
 	if consumes {
 		h.cost, h.tokens = est.Cost, est.Tokens()
 		if trace != "" {
-			h.trace = trace
-			l.mu.Lock()
-			l.byTrace[traceKey(k.ID, trace)] = h
-			l.mu.Unlock()
+			l.link(h, trace)
 		}
 	}
 	s.inflight++
@@ -455,16 +452,30 @@ func (a *Admission) Finish() {
 
 func traceKey(keyID, trace string) string { return keyID + "\x00" + trace }
 
-// forget drops a hold from the trace index.
-func (l *Limiter) forget(h *hold) {
-	if h.trace == "" {
+// link indexes a hold under a request trace id. A combo links each attempt's
+// own trace id to the one hold made for the client's request.
+func (l *Limiter) link(h *hold, trace string) {
+	if h == nil || trace == "" {
 		return
 	}
 	l.mu.Lock()
-	if l.byTrace[traceKey(h.keyID, h.trace)] == h {
-		delete(l.byTrace, traceKey(h.keyID, h.trace))
+	defer l.mu.Unlock()
+	if len(h.traces) >= comboMaxTargets+1 {
+		return
 	}
-	l.mu.Unlock()
+	h.traces = append(h.traces, trace)
+	l.byTrace[traceKey(h.keyID, trace)] = h
+}
+
+// forget drops a hold from the trace index.
+func (l *Limiter) forget(h *hold) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, t := range h.traces {
+		if l.byTrace[traceKey(h.keyID, t)] == h {
+			delete(l.byTrace, traceKey(h.keyID, t))
+		}
+	}
 }
 
 // EntryRecorded implements SpendListener: once a request's usage is in the
@@ -486,7 +497,9 @@ func (l *Limiter) EntryRecorded(e *LedgerEntry) {
 	defer s.mu.Unlock()
 	i := s.win.slot(sec)
 	s.win.toks[i] = addSatInt(s.win.toks[i], e.Tokens.Total())
-	if h != nil && h.keyID == e.KeyID && !h.settled {
+	// A failed attempt that used nothing (for example one combo target that
+	// returned 429) does not settle the hold: another attempt may follow.
+	if h != nil && h.keyID == e.KeyID && !h.settled && (!e.Failed || e.Tokens.Total() > 0) {
 		h.settled = true
 		h.cost, h.tokens = 0, 0
 		if h.finished {

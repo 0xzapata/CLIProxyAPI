@@ -23,6 +23,9 @@ type Principal struct {
 	// Body is the buffered request body when the middleware had to read it.
 	Body []byte
 
+	// Combo is the combo the request named, if any.
+	Combo string
+
 	admission *Admission
 	hold      *hold
 }

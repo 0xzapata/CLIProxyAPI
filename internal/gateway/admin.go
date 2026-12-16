@@ -514,3 +514,106 @@ func asInputErr(err error) error {
 	}
 	return &InputError{Msg: err.Error()}
 }
+
+// ---------------------------------------------------------------- combos
+
+// ComboView is a combo with its nested combos expanded.
+type ComboView struct {
+	Combo
+	Resolved []ComboTarget `json:"resolved_targets"`
+}
+
+// ListCombos returns every combo.
+func (a *Admin) ListCombos(caller *Key) ([]ComboView, error) {
+	if err := require(caller, ScopeCombosRead); err != nil {
+		return nil, err
+	}
+	out := []ComboView{}
+	for _, c := range a.gw.combos.list() {
+		_, flat, ok := a.gw.combos.get(c.Name)
+		if ok {
+			out = append(out, ComboView{Combo: c, Resolved: flat})
+		}
+	}
+	return out, nil
+}
+
+// GetCombo returns one combo.
+func (a *Admin) GetCombo(caller *Key, name string) (ComboView, error) {
+	if err := require(caller, ScopeCombosRead); err != nil {
+		return ComboView{}, err
+	}
+	c, flat, ok := a.gw.combos.get(name)
+	if !ok {
+		return ComboView{}, ErrNotFound
+	}
+	return ComboView{Combo: c, Resolved: flat}, nil
+}
+
+// SaveCombo creates or replaces a combo.
+func (a *Admin) SaveCombo(caller *Key, in Combo) (ComboView, error) {
+	if err := require(caller, ScopeCombosWrite); err != nil {
+		return ComboView{}, err
+	}
+	in.UpdatedBy = caller.ID
+	saved, err := a.gw.combos.save(in)
+	if err != nil {
+		a.gw.audit(caller, "combos.save", in.Name, err)
+		return ComboView{}, err
+	}
+	a.gw.audit(caller, "combos.save", saved.Name, nil)
+	_, flat, _ := a.gw.combos.get(saved.Name)
+	return ComboView{Combo: saved, Resolved: flat}, nil
+}
+
+// DeleteCombo removes a combo. It needs confirm.
+func (a *Admin) DeleteCombo(caller *Key, name string, confirm bool) error {
+	if err := require(caller, ScopeCombosWrite); err != nil {
+		return err
+	}
+	if !confirm {
+		return ErrConfirmRequired
+	}
+	err := a.gw.combos.remove(name)
+	a.gw.audit(caller, "combos.delete", name, err)
+	return err
+}
+
+// ComboPlan shows which targets a key would try, in order, for one request.
+type ComboPlan struct {
+	Combo   string   `json:"combo"`
+	KeyID   string   `json:"key_id,omitempty"`
+	Targets []string `json:"targets"`
+	Note    string   `json:"note,omitempty"`
+}
+
+// ResolveCombo returns the attempt order for a key (or for an unrestricted
+// key when keyID is empty). Round-robin and weighted orders change per call.
+func (a *Admin) ResolveCombo(caller *Key, name, keyID string) (ComboPlan, error) {
+	if err := require(caller, ScopeCombosRead); err != nil {
+		return ComboPlan{}, err
+	}
+	r := a.gw.combos.lookup(name)
+	if r == nil {
+		return ComboPlan{}, ErrNotFound
+	}
+	k := &Key{}
+	if keyID != "" {
+		if err := require(caller, ScopeKeysRead); err != nil {
+			return ComboPlan{}, err
+		}
+		found, ok := a.gw.store.GetKey(keyID)
+		if !ok {
+			return ComboPlan{}, ErrNotFound
+		}
+		k = found
+	}
+	out := ComboPlan{Combo: r.Name, KeyID: keyID, Targets: r.plan(k)}
+	if out.Targets == nil {
+		out.Targets = []string{}
+		out.Note = "this key may not use any target of this combo"
+	} else if r.Strategy != StrategyPriority {
+		out.Note = "the order changes from request to request with this strategy"
+	}
+	return out, nil
+}
