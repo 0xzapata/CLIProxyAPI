@@ -226,6 +226,11 @@ func (g *Gateway) authMiddleware() gin.HandlerFunc {
 			}
 		}
 
+		if g.limiter != nil && !g.admit(c, p) {
+			return
+		}
+		defer p.admission.Finish()
+
 		c.Request = c.Request.WithContext(withPrincipal(c.Request.Context(), p))
 		c.Set("gatewayKeyID", key.ID)
 		c.Next()

@@ -22,6 +22,9 @@ type Principal struct {
 	Model string
 	// Body is the buffered request body when the middleware had to read it.
 	Body []byte
+
+	admission *Admission
+	hold      *hold
 }
 
 type principalCtxKey struct{}

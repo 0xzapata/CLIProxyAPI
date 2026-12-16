@@ -336,6 +336,8 @@ type UsageView struct {
 	Daily    []DayTotalsView       `json:"daily,omitempty"`
 	Limits   *LimitsInput          `json:"limits,omitempty"`
 	Resets   map[Period]time.Time  `json:"resets,omitempty"`
+	// Live is the key's in-memory rate-limit state.
+	Live *LiveView `json:"live,omitempty"`
 }
 
 // TotalsView renders Totals with a dollar string.
@@ -376,6 +378,10 @@ func (a *Admin) Usage(caller *Key, keyID string, days int) (UsageView, error) {
 		return UsageView{}, err
 	}
 	out := UsageView{KeyID: keyID, TimeZone: a.gw.cfg.TimeZone, Periods: map[Period]TotalsView{}, Limits: limits, Resets: map[Period]time.Time{}}
+	if keyID != "" && a.gw.limiter != nil {
+		live := a.gw.limiter.Live(keyID)
+		out.Live = &live
+	}
 	for p, t := range totals {
 		out.Periods[p] = viewTotals(t)
 		if end := a.gw.store.PeriodEnd(p, now); !end.IsZero() {

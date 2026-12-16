@@ -41,6 +41,7 @@ type Gateway struct {
 	ledger   *Ledger
 	throttle *failedAuthThrottle
 	admin    *Admin
+	limiter  *Limiter
 
 	// bodyNeeded lets later stages ask the middleware to buffer the body.
 	bodyNeeded func(*Key) bool
@@ -109,6 +110,10 @@ func New(cfg *Config) (*Gateway, error) {
 		stop:     make(chan struct{}),
 	}
 	g.admin = &Admin{gw: g}
+	g.limiter = newLimiter(g)
+	g.limiter.load()
+	g.ledger.AddListener(g.limiter)
+	g.bodyNeeded = func(k *Key) bool { return k.Limits.needsBody() }
 	if cfg.BootstrapEnabled() {
 		if err = g.bootstrapAdmin(); err != nil {
 			g.Close()
@@ -117,10 +122,30 @@ func New(cfg *Config) (*Gateway, error) {
 	}
 	sdkaccess.RegisterProvider(AccessProviderType, accessProvider{})
 	coreusage.RegisterNamedPlugin(usagePluginName, g.ledger)
-	g.wg.Add(1)
+	g.wg.Add(2)
 	go g.pruneLoop()
+	go g.windowSaveLoop()
 	log.Infof("gateway: enabled (config %s, data %s, time zone %s)", cfg.Path(), cfg.DataDir, cfg.TimeZone)
 	return g, nil
+}
+
+// Limiter returns the admission controller.
+func (g *Gateway) Limiter() *Limiter { return g.limiter }
+
+// windowSaveLoop saves rate-limit windows every few seconds so a crash
+// loses little of them.
+func (g *Gateway) windowSaveLoop() {
+	defer g.wg.Done()
+	t := time.NewTicker(10 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-g.stop:
+			return
+		case <-t.C:
+			g.limiter.save()
+		}
+	}
 }
 
 // Store returns the store (for tests and later stages).
@@ -159,6 +184,9 @@ func (g *Gateway) Close() {
 		g.wg.Wait()
 		if g.ledger != nil {
 			g.ledger.Close()
+		}
+		if g.limiter != nil {
+			g.limiter.save()
 		}
 		sdkaccess.UnregisterProvider(AccessProviderType)
 		if g.store != nil {

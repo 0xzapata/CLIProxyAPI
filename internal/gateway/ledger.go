@@ -64,6 +64,9 @@ func (l *Ledger) HandleUsage(ctx context.Context, record coreusage.Record) {
 		return
 	}
 	e := l.entryFor(keyID, record)
+	if p := principalFromContext(ctx); p != nil && p.Key.ID == keyID {
+		e.hold = p.hold
+	}
 	l.closeMu.RLock()
 	defer l.closeMu.RUnlock()
 	if l.closed {

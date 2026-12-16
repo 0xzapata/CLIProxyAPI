@@ -446,6 +446,9 @@ type LedgerEntry struct {
 	Cost      Pico      `json:"cost_pico"`
 	Unpriced  bool      `json:"unpriced,omitempty"`
 	Price     *Price    `json:"price,omitempty"`
+
+	// hold links the entry to the admission reservation of its request.
+	hold *hold
 }
 
 // Totals are summed usage for one key and period.
