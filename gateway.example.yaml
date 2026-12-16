@@ -41,3 +41,8 @@ admin:
   http: true
   # Write a one-time admin key to <data-dir>/gateway-admin.key when no admin key exists.
   write-bootstrap-key: true
+  # MCP management endpoint at /gateway/mcp (streamable HTTP, same management keys).
+  mcp: true
+  # Set to true when a reverse proxy on the same machine forwards a public host
+  # name to the gateway; otherwise the MCP SDK refuses those requests as DNS rebinding.
+  mcp-behind-proxy: false
