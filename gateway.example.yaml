@@ -1,0 +1,43 @@
+# CLIProxyAPI gateway: per-key API keys, usage ledger, pricing and admin API.
+# Copy to gateway.yaml next to config.yaml (or into the auth dir, or point
+# CLIPROXY_GATEWAY_CONFIG at it). The gateway is off without this file.
+# See deploy/GATEWAY.md.
+
+enabled: true
+
+# Where gateway.db, the key-hashing secret and the bootstrap admin key live.
+# Defaults to <auth-dir>/gateway. Back up gateway.db together with gateway-secret.
+# data-dir: /home/cpa/.cli-proxy-api/gateway
+
+# Daily, weekly (Monday start) and monthly budgets reset in this zone.
+time-zone: UTC
+
+# When true, API routes refuse requests without a gateway key, even ones
+# carrying a valid key from config.yaml's access.api-keys.
+require-gateway-keys: false
+
+# Per-request ledger rows are kept this long. Period totals are kept forever.
+ledger-retention-days: 90
+
+# Failed gateway-key attempts allowed per client IP per minute (-1 disables).
+failed-auth-per-minute: 30
+
+# Output-token estimate used by budget checks when a request sets no max_tokens.
+default-output-tokens: 1024
+
+# USD per million tokens, as decimal strings. '*' matches any characters.
+# Exact names win over patterns; longer patterns win over shorter ones.
+# cache-read and cache-write default to the input price when left out.
+# The gateway ships no prices: check your provider's current price page.
+pricing: []
+#  - model: "example-model-*"
+#    input: "1.00"
+#    output: "4.00"
+#    cache-read: "0.10"
+#    cache-write: "1.25"
+
+admin:
+  # JSON admin API under /gateway/admin (needs a management key).
+  http: true
+  # Write a one-time admin key to <data-dir>/gateway-admin.key when no admin key exists.
+  write-bootstrap-key: true

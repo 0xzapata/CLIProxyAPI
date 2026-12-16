@@ -22,6 +22,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/buildinfo"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/cmd"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/gateway"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/githubauth"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/home"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/homeplugins"
@@ -770,6 +771,16 @@ func run() (exitStatus int) {
 					password = localMgmtPassword
 				}
 
+				gw, errGateway := gateway.SetupFromConfig(cfg, configFilePath)
+				if errGateway != nil {
+					logStartupErrorf("gateway: %v", errGateway)
+					return 1
+				}
+				if gw != nil {
+					defer gw.Close()
+					serverOptions = append(serverOptions, gw.ServerOptions()...)
+				}
+
 				cancel, done := cmd.StartServiceBackgroundWithPluginHost(cfg, configFilePath, password, pluginHost, serverOptions...)
 
 				client := tui.NewClient(cfg.Port, password)
@@ -833,6 +844,16 @@ func run() (exitStatus int) {
 			// Start the main proxy service
 			managementasset.StartAutoUpdater(context.Background(), configFilePath)
 			registry.SetLocalModelCatalogs(localModel)
+			gw, errGateway := gateway.SetupFromConfig(cfg, configFilePath)
+			if errGateway != nil {
+				logStartupErrorf("gateway: %v", errGateway)
+				return 1
+			}
+			if gw != nil {
+				defer gw.Close()
+				serverOptions = append(serverOptions, gw.ServerOptions()...)
+			}
+
 			if errStart := cmd.StartServiceWithPluginHost(cfg, configFilePath, password, pluginHost, serverOptions...); errStart != nil {
 				if log.StandardLogger().Out != os.Stderr {
 					_, _ = fmt.Fprintf(os.Stderr, "proxy service error: %v\n", errStart)
