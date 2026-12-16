@@ -25,7 +25,6 @@ import (
 
 var bucketCombos = []byte("combos")
 
-
 // Combo strategies.
 const (
 	StrategyPriority   = "priority"
