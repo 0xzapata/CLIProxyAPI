@@ -1,0 +1,30 @@
+# Rootless Podman Quadlet unit.
+# Copy to ~/.config/containers/systemd/cliproxyapi.container, then:
+#   systemctl --user daemon-reload && systemctl --user start cliproxyapi
+# Build the image first from the repo root: podman build -t localhost/cliproxyapi:local .
+[Unit]
+Description=CLIProxyAPI LLM gateway
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=localhost/cliproxyapi:local
+ContainerName=cliproxyapi
+# Map your host user to the image's uid/gid 1000 so bind mounts stay writable.
+UserNS=keep-id:uid=1000,gid=1000
+Environment=TZ=UTC
+PublishPort=8317:8317
+Volume=%h/cliproxyapi/config.yaml:/CLIProxyAPI/config.yaml:Z
+Volume=%h/cliproxyapi/auths:/home/cpa/.cli-proxy-api:Z
+Volume=%h/cliproxyapi/logs:/CLIProxyAPI/logs:Z
+Volume=%h/cliproxyapi/plugins:/CLIProxyAPI/plugins:Z
+NoNewPrivileges=true
+DropCapability=ALL
+HealthCmd=cpa-healthcheck
+HealthInterval=30s
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

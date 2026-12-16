@@ -1,7 +1,11 @@
+# Works with `docker compose up -d` and `podman compose up -d` (podman-compose 1.x).
+# Before the first start: cp config.example.yaml config.yaml and set your client keys,
+# and create ./auths, ./logs and ./plugins so the runtime does not create them as root.
 services:
   cli-proxy-api:
-    image: ${CLI_PROXY_IMAGE:-eceasy/cli-proxy-api:latest}
-    pull_policy: always
+    # Builds from this checkout when the image is missing. Set CLI_PROXY_IMAGE to use
+    # a published image instead (for example the upstream eceasy/cli-proxy-api:latest).
+    image: ${CLI_PROXY_IMAGE:-localhost/cliproxyapi:local}
     build:
       context: .
       dockerfile: Dockerfile
@@ -10,21 +14,30 @@ services:
         COMMIT: ${COMMIT:-none}
         BUILD_DATE: ${BUILD_DATE:-unknown}
     container_name: cli-proxy-api
-    # env_file:
-    #   - .env
     environment:
       DEPLOY: ${DEPLOY:-}
-      TZ: ${TZ:-Asia/Shanghai}
+      TZ: ${TZ:-UTC}
+      # Soft memory target for the Go runtime; the GC works harder near it.
+      GOMEMLIMIT: ${GOMEMLIMIT:-}
     ports:
-      - "8317:8317"
+      - "${CLI_PROXY_PORT:-8317}:8317"
+      # OAuth login callback ports (Codex 1455, Claude 54545, Gemini 8085, Antigravity 51121, others 11451).
+      # Only needed while you run a --*-login flow inside the container.
       - "8085:8085"
       - "1455:1455"
       - "54545:54545"
       - "51121:51121"
       - "11451:11451"
     volumes:
-      - ${CLI_PROXY_CONFIG_PATH:-./config.yaml}:/CLIProxyAPI/config.yaml
-      - ${CLI_PROXY_AUTH_PATH:-./auths}:/root/.cli-proxy-api
-      - ${CLI_PROXY_LOG_PATH:-./logs}:/CLIProxyAPI/logs
-      - ${CLI_PROXY_PLUGIN_PATH:-./plugins}:/CLIProxyAPI/plugins
+      # :Z relabels for SELinux hosts (Fedora/RHEL with Podman); Docker ignores it elsewhere.
+      - ${CLI_PROXY_CONFIG_PATH:-./config.yaml}:/CLIProxyAPI/config.yaml:Z
+      - ${CLI_PROXY_AUTH_PATH:-./auths}:/home/cpa/.cli-proxy-api:Z
+      - ${CLI_PROXY_LOG_PATH:-./logs}:/CLIProxyAPI/logs:Z
+      - ${CLI_PROXY_PLUGIN_PATH:-./plugins}:/CLIProxyAPI/plugins:Z
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Uncomment to cap memory.
+    # mem_limit: 512m
     restart: unless-stopped
