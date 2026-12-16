@@ -67,6 +67,14 @@ type AdminConfig struct {
 	// WriteBootstrapKey writes a one-time admin key to the data dir when no
 	// admin key exists. Defaults to true.
 	WriteBootstrapKey *bool `yaml:"write-bootstrap-key"`
+	// MCP enables the MCP management endpoint at /gateway/mcp. Defaults to
+	// true. It takes the same management keys as the HTTP admin API.
+	MCP *bool `yaml:"mcp"`
+	// MCPBehindProxy turns off the MCP SDK's DNS-rebinding check, which
+	// refuses requests that reach a loopback address with a Host header
+	// that is not localhost. Set it when a reverse proxy on the same machine
+	// forwards a public host name to the gateway.
+	MCPBehindProxy bool `yaml:"mcp-behind-proxy"`
 }
 
 func boolDefault(v *bool, def bool) bool {
@@ -78,6 +86,9 @@ func boolDefault(v *bool, def bool) bool {
 
 // HTTPEnabled reports whether the admin API is mounted.
 func (c *Config) HTTPEnabled() bool { return boolDefault(c.Admin.HTTP, true) }
+
+// MCPEnabled reports whether the MCP endpoint is mounted.
+func (c *Config) MCPEnabled() bool { return boolDefault(c.Admin.MCP, true) }
 
 // BootstrapEnabled reports whether a bootstrap admin key is written.
 func (c *Config) BootstrapEnabled() bool { return boolDefault(c.Admin.WriteBootstrapKey, true) }

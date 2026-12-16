@@ -176,6 +176,9 @@ func (g *Gateway) ServerOptions() []api.ServerOption {
 		if g.cfg.HTTPEnabled() {
 			g.registerAdminRoutes(e)
 		}
+		if g.cfg.MCPEnabled() {
+			g.registerMCPRoutes(e)
+		}
 		for _, hook := range g.routeHooks {
 			hook(e)
 		}
