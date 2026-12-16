@@ -32,9 +32,22 @@ are not limited by the gateway.
   CLIProxyAPI lets them through.
 - **`require-gateway-keys: true`** refuses API requests that carry no gateway
   key, even with a valid `config.yaml` key, so every request is metered.
-- **Websockets.** Keys with a model allowlist, a budget or a token limit
-  cannot use websocket endpoints (such as realtime), because the gateway
-  cannot read the model or meter them there.
+- **Websockets.** Keys with a model allowlist or denylist, a budget or a token
+  limit cannot use websocket endpoints, because the gateway cannot read the
+  model or meter them there. Other keys use them as before.
+- **Realtime client secrets.** Keys with any limit (model lists, IP allowlist,
+  expiry, rate limits or budgets) get 403 `realtime_not_allowed` on
+  `/v1/realtime/client_secrets`, `/v1/realtime/sessions`,
+  `/v1/realtime/transcription_sessions` and
+  `/v1/realtime/translations/client_secrets`, because a minted secret would be
+  used outside the gateway's checks.
+- **One clear model.** For keys with model lists or limits, a request whose
+  model is unclear gets 400 `invalid_request`: the body and `?model=` name
+  different models, `model` (or `max_tokens` and its variants) appears twice
+  or in another letter case, `model` is not a string, or JSON is followed by
+  more data. A request with a body but no model gets 403 `model_required`.
+  A thinking suffix such as `(high)` is checked with and without the suffix,
+  so a denied model stays denied.
 - **One instance per data directory.** `gateway.db` is a bbolt file that one
   process holds open. Running two replicas on the same volume will not work:
   the second fails to start after waiting two seconds for the lock.
@@ -56,7 +69,12 @@ scopes) as `Authorization: Bearer cpk_...`.
 | `PUT /combos/:name`, `DELETE /combos/:name?confirm=true` | `combos:write` |
 | `GET /audit` | `admin` |
 
-`admin` holds every scope. A key can only grant scopes it holds. Revoking and
+`admin` holds every scope. A key can only grant scopes it holds. A key can
+rotate or revoke itself, but only an `admin` key can edit itself. A key that
+has its own limits (expiry, IP allowlist, model lists, rate limits or budgets)
+cannot create or edit keys, so it cannot hand itself a key without them.
+Gateway admin and MCP requests are never written to the request log, since
+their responses carry new API keys. Revoking and
 deleting need `confirm`. Every change is written to the audit log.
 
 ## Costs, rate limits and budgets
@@ -90,6 +108,9 @@ Known limits: the estimate is rough, so one request can take a budget past
 its limit by that request's own cost; the next request is then refused. A
 hold whose usage record never arrives (for example a request that failed
 before reaching a provider) is released 30 seconds after the request ends.
+If the ledger cannot write usage to disk after five tries, it logs an error
+and that spend is missing from the totals; check the log for "failed to
+record".
 
 ## Combos
 

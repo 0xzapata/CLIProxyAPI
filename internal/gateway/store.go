@@ -51,6 +51,10 @@ type Store struct {
 
 	mu   sync.RWMutex
 	keys map[string]*Key
+	// writeMu orders key writes with their publish to the in-memory map, so
+	// an older write can never be published after a newer one (for example a
+	// rotation landing after a revoke and bringing the key back).
+	writeMu sync.Mutex
 
 	prices *PriceTable
 }
@@ -220,6 +224,7 @@ func (s *Store) CreateKey(spec KeySpec, createdBy string) (*Key, string, error) 
 		}
 		k.Hash = s.hasher.hash(secret)
 		exists := false
+		s.writeMu.Lock()
 		err = s.db.Update(func(tx *bbolt.Tx) error {
 			b := tx.Bucket(bucketKeys)
 			if b.Get([]byte(id)) != nil {
@@ -228,13 +233,16 @@ func (s *Store) CreateKey(spec KeySpec, createdBy string) (*Key, string, error) 
 			}
 			return putJSON(b, []byte(id), k)
 		})
+		if err == nil && !exists {
+			s.publishKey(k)
+		}
+		s.writeMu.Unlock()
 		if err != nil {
 			return nil, "", err
 		}
 		if exists {
 			continue
 		}
-		s.publishKey(k)
 		return k, formatKey(id, secret), nil
 	}
 	return nil, "", errors.New("could not allocate a unique key id")
@@ -280,6 +288,8 @@ func (s *Store) RevokeKey(id string) (*Key, error) {
 }
 
 func (s *Store) mutateKey(id string, fn func(*Key) error) (*Key, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	var out *Key
 	err := s.db.Update(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketKeys)
@@ -449,6 +459,9 @@ type LedgerEntry struct {
 
 	// hold links the entry to the admission reservation of its request.
 	hold *hold
+	// notStored marks an entry the ledger failed to write. Its hold is left
+	// in place so the budget check keeps counting the estimate.
+	notStored bool
 }
 
 // Totals are summed usage for one key and period.

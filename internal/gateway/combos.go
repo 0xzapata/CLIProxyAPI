@@ -261,6 +261,9 @@ func (cs *comboSet) install(res map[string]*resolvedCombo) {
 }
 
 func (cs *comboSet) any() bool {
+	if cs == nil {
+		return false
+	}
 	cs.mu.RLock()
 	defer cs.mu.RUnlock()
 	return len(cs.res) > 0

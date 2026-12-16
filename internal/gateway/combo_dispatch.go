@@ -25,6 +25,10 @@ const comboErrorBodyLimit = 64 << 10
 // cannot forge it.
 type innerPass struct {
 	principal *Principal
+	// target is the model this attempt was sent for. The inner request is
+	// checked against it, so a rewrite that failed to change the model
+	// cannot reach the handler.
+	target string
 }
 
 type innerPassKey struct{}
@@ -237,15 +241,18 @@ func detectShape(r *http.Request, body []byte) requestShape {
 	if geminiPathModel(r.URL.Path) != "" {
 		return shapeGeminiPath
 	}
-	if r.URL.Query().Get("model") != "" {
-		return shapeQuery
-	}
 	ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if strings.HasPrefix(ct, "multipart/") {
 		return shapeNone
 	}
-	if len(bytes.TrimSpace(body)) > 0 && bytes.TrimSpace(body)[0] == '{' {
-		return shapeJSON
+	// Same order as readModel: a model in the body wins over the query.
+	if len(body) > 0 && looksJSON(body) {
+		if _, found, err := scanTopLevel(body); err == nil && found {
+			return shapeJSON
+		}
+	}
+	if r.URL.Query().Get("model") != "" {
+		return shapeQuery
 	}
 	return shapeNone
 }
@@ -278,6 +285,10 @@ func rewriteModel(r *http.Request, body []byte, shape requestShape, target strin
 		raw, _ := json.Marshal(target)
 		m["model"] = raw
 		out, err := json.Marshal(m)
+		if q := u.Query(); q.Get("model") != "" {
+			q.Set("model", target)
+			u.RawQuery = q.Encode()
+		}
 		return &u, out, err
 	default:
 		return nil, nil, fmt.Errorf("this request type cannot use a combo")
@@ -359,7 +370,7 @@ func (g *Gateway) runCombo(c *gin.Context, p *Principal, combo *resolvedCombo, t
 			h.Set("X-Gateway-Target", target)
 			h.Set("X-Gateway-Attempts", strconv.Itoa(attempt))
 		})
-		res := g.attempt(ctx, outer, u, body, p, aw, minDuration(combo.firstByte(), remaining))
+		res := g.attempt(ctx, outer, u, body, p, target, aw, minDuration(combo.firstByte(), remaining))
 		if aw.isCommitted() {
 			return
 		}
@@ -377,8 +388,8 @@ func (g *Gateway) runCombo(c *gin.Context, p *Principal, combo *resolvedCombo, t
 }
 
 // attempt sends one request through the engine.
-func (g *Gateway) attempt(parent context.Context, outer *http.Request, u *url.URL, body []byte, p *Principal, aw *attemptWriter, firstByte time.Duration) attemptResult {
-	actx, cancel := context.WithCancel(context.WithValue(withPrincipal(parent, p), innerPassKey{}, &innerPass{principal: p}))
+func (g *Gateway) attempt(parent context.Context, outer *http.Request, u *url.URL, body []byte, p *Principal, target string, aw *attemptWriter, firstByte time.Duration) attemptResult {
+	actx, cancel := context.WithCancel(context.WithValue(withPrincipal(parent, p), innerPassKey{}, &innerPass{principal: p, target: target}))
 	defer cancel()
 	timer := time.AfterFunc(firstByte, func() {
 		if aw.expire() {
@@ -470,9 +481,13 @@ func (g *Gateway) writeComboFailure(c *gin.Context, combo string, failures []att
 // engine: the outer request was already authenticated and admitted.
 func (g *Gateway) innerMiddleware(c *gin.Context, in *innerPass) {
 	p := in.principal
+	if model, _, err := readModel(c); err != nil || model != in.target {
+		g.reject(c, http.StatusInternalServerError, "combo_rewrite_failed", "the gateway could not send this request to "+in.target)
+		return
+	}
 	if p.hold != nil {
 		if trace := logging.GetRequestID(c.Request.Context()); trace != "" {
-			g.limiter.link(p.hold, trace)
+			g.limiter.linkAttempt(p.hold, trace)
 		}
 	}
 	c.Set("gatewayKeyID", p.Key.ID)

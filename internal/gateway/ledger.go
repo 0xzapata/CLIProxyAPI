@@ -222,6 +222,9 @@ func (l *Ledger) write(batch []*LedgerEntry) {
 	}
 	if err != nil {
 		log.Errorf("gateway: failed to record %d usage entries: %v", len(batch), err)
+		for _, e := range batch {
+			e.notStored = true
+		}
 	}
 	l.listenerMu.RLock()
 	listeners := append([]SpendListener(nil), l.listeners...)

@@ -121,7 +121,7 @@ func New(cfg *Config) (*Gateway, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("gateway: load combos: %w", err)
 	}
-	g.bodyNeeded = func(k *Key) bool { return k.Limits.needsBody() || g.combos.any() }
+	g.bodyNeeded = func(k *Key) bool { return k.Limits.needsBody() }
 	if cfg.BootstrapEnabled() {
 		if err = g.bootstrapAdmin(); err != nil {
 			g.Close()

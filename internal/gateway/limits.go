@@ -119,6 +119,10 @@ type hold struct {
 	inflight bool
 	settled  bool
 	finished bool
+	// combo marks a hold shared by the attempts of one combo request. Only a
+	// successful attempt settles it, so a failed attempt that used tokens
+	// does not free the reservation the next attempt relies on.
+	combo bool
 }
 
 type keyState struct {
@@ -467,6 +471,17 @@ func (l *Limiter) link(h *hold, trace string) {
 	l.byTrace[traceKey(h.keyID, trace)] = h
 }
 
+// linkAttempt links a combo attempt's trace id to the request's hold.
+func (l *Limiter) linkAttempt(h *hold, trace string) {
+	if h == nil {
+		return
+	}
+	l.mu.Lock()
+	h.combo = true
+	l.mu.Unlock()
+	l.link(h, trace)
+}
+
 // forget drops a hold from the trace index.
 func (l *Limiter) forget(h *hold) {
 	l.mu.Lock()
@@ -488,6 +503,7 @@ func (l *Limiter) EntryRecorded(e *LedgerEntry) {
 	if h == nil && e.TraceID != "" {
 		h = l.byTrace[traceKey(e.KeyID, e.TraceID)]
 	}
+	combo := h != nil && h.combo
 	l.mu.Unlock()
 	if s == nil {
 		return
@@ -498,8 +514,11 @@ func (l *Limiter) EntryRecorded(e *LedgerEntry) {
 	i := s.win.slot(sec)
 	s.win.toks[i] = addSatInt(s.win.toks[i], e.Tokens.Total())
 	// A failed attempt that used nothing (for example one combo target that
-	// returned 429) does not settle the hold: another attempt may follow.
-	if h != nil && h.keyID == e.KeyID && !h.settled && (!e.Failed || e.Tokens.Total() > 0) {
+	// returned 429) does not settle the hold: another attempt may follow. In a
+	// combo no failed attempt settles it. An entry that could not be stored
+	// never settles it either, since its spend is not in the store.
+	settles := !e.Failed || (e.Tokens.Total() > 0 && !combo)
+	if h != nil && h.keyID == e.KeyID && !h.settled && settles && !e.notStored {
 		h.settled = true
 		h.cost, h.tokens = 0, 0
 		if h.finished {

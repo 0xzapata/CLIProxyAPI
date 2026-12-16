@@ -1646,3 +1646,11 @@ func TestRequestLoggingMiddlewareIsolatesDeferredResponseAcrossStreamCancelAndGi
 		}
 	})
 }
+
+func TestGatewayRequestsAreNotLogged(t *testing.T) {
+	for _, path := range []string{"/gateway/admin/keys", "/gateway/mcp"} {
+		if shouldLogRequest(path) {
+			t.Errorf("gateway request would be logged: %s", path)
+		}
+	}
+}

@@ -191,10 +191,39 @@ func canGrant(caller *Key, scopes []string) error {
 	return nil
 }
 
+// manageAction says what a caller wants to do to a key.
+type manageAction int
+
+const (
+	actEdit manageAction = iota
+	actRotate
+	actRevoke
+)
+
+// canShape stops a key that is itself limited from creating or editing keys.
+// Without this, a key with keys:write but an expiry, an IP allowlist, model
+// lists or limits could hand itself an unlimited key and step out of them.
+func canShape(caller *Key) error {
+	if caller.HasScope(ScopeAdmin) || !keyIsBounded(caller) {
+		return nil
+	}
+	return fmt.Errorf("%w: a key with its own expiry, IP allowlist, model lists or limits cannot create or edit keys", ErrForbidden)
+}
+
 // canManage stops a key from changing a key more powerful than itself, for
-// example rotating the admin key to learn its new secret.
-func canManage(caller, target *Key) error {
+// example rotating the admin key to learn its new secret. A key may rotate or
+// revoke itself, but only an admin key may edit itself, so a key cannot drop
+// its own expiry, IP allowlist or limits.
+func canManage(caller, target *Key, act manageAction) error {
+	if act == actEdit {
+		if err := canShape(caller); err != nil {
+			return err
+		}
+	}
 	if caller.ID == target.ID {
+		if act == actEdit && !caller.HasScope(ScopeAdmin) {
+			return fmt.Errorf("%w: only an admin key can edit itself", ErrForbidden)
+		}
 		return nil
 	}
 	return canGrant(caller, target.Scopes)
@@ -231,6 +260,9 @@ func (a *Admin) CreateKey(caller *Key, req KeyRequest) (NewKeyResult, error) {
 	if err := require(caller, ScopeKeysWrite); err != nil {
 		return NewKeyResult{}, err
 	}
+	if err := canShape(caller); err != nil {
+		return NewKeyResult{}, err
+	}
 	spec, err := req.spec()
 	if err != nil {
 		return NewKeyResult{}, err
@@ -261,7 +293,7 @@ func (a *Admin) UpdateKey(caller *Key, id string, req KeyRequest) (KeyView, erro
 	if !ok {
 		return KeyView{}, ErrNotFound
 	}
-	if err := canManage(caller, target); err != nil {
+	if err := canManage(caller, target, actEdit); err != nil {
 		return KeyView{}, err
 	}
 	spec, err := req.spec()
@@ -294,7 +326,7 @@ func (a *Admin) RotateKey(caller *Key, id string) (NewKeyResult, error) {
 	if !ok {
 		return NewKeyResult{}, ErrNotFound
 	}
-	if err := canManage(caller, target); err != nil {
+	if err := canManage(caller, target, actRotate); err != nil {
 		return NewKeyResult{}, err
 	}
 	k, token, err := a.gw.store.RotateKey(id)
@@ -314,7 +346,7 @@ func (a *Admin) RevokeKey(caller *Key, id string, confirm bool) (KeyView, error)
 	if !ok {
 		return KeyView{}, ErrNotFound
 	}
-	if err := canManage(caller, target); err != nil {
+	if err := canManage(caller, target, actRevoke); err != nil {
 		return KeyView{}, err
 	}
 	if !confirm {

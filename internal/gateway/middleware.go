@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 )
 
 // guardedPrefixes are the API routes the gateway checks. Everything else
@@ -201,20 +202,40 @@ func (g *Gateway) authMiddleware() gin.HandlerFunc {
 
 		p := &Principal{Key: key}
 		restricted := len(key.AllowedModels) > 0 || len(key.DeniedModels) > 0
-		if restricted || g.needsBody(key) {
-			if isWebsocketUpgrade(c.Request) {
+		limited := restricted || g.needsBody(key)
+		if isRealtimeMint(c.Request) && keyIsBounded(key) {
+			// A minted realtime secret is used without the gateway key, so
+			// none of the key's limits, allowlists or revocation would apply
+			// to the session.
+			g.reject(c, http.StatusForbidden, "realtime_not_allowed", "keys with limits, allowlists or an expiry cannot create realtime sessions")
+			return
+		}
+		if isWebsocketUpgrade(c.Request) {
+			if limited {
 				g.reject(c, http.StatusForbidden, "websocket_not_allowed", "websocket endpoints are not available to keys with model or spend limits")
 				return
 			}
+		} else if limited || g.combos.any() {
 			model, body, errModel := readModel(c)
 			if errModel != nil {
 				var tooLarge *http.MaxBytesError
-				if errors.As(errModel, &tooLarge) {
+				var ambiguous *errAmbiguousModel
+				switch {
+				case errors.As(errModel, &tooLarge):
 					g.reject(c, http.StatusRequestEntityTooLarge, "request_too_large", "request body too large")
+				case errors.As(errModel, &ambiguous):
+					if !limited {
+						// Nothing to protect: leave the request to the handler.
+						p.Body = body
+						break
+					}
+					g.reject(c, http.StatusBadRequest, "invalid_request", ambiguous.msg)
+				default:
+					g.reject(c, http.StatusBadRequest, "invalid_request", "could not read request body")
+				}
+				if c.IsAborted() {
 					return
 				}
-				g.reject(c, http.StatusBadRequest, "invalid_request", "could not read request body")
-				return
 			}
 			p.Model, p.Body = model, body
 			if g.combos != nil && model != "" {
@@ -223,16 +244,16 @@ func (g *Gateway) authMiddleware() gin.HandlerFunc {
 					return
 				}
 			}
-			if restricted {
-				if model == "" {
-					if hasBody(c.Request, body) {
-						g.reject(c, http.StatusForbidden, "model_required", "this API key is limited to certain models, and the request does not name one")
-						return
-					}
-				} else if !g.modelAllowed(key, model) {
-					g.reject(c, http.StatusForbidden, "model_not_allowed", "this API key cannot use model "+model)
+			if model == "" && limited {
+				// A body the gateway cannot read a model from might still name
+				// one to the handler, so a limited key may not send it.
+				if (restricted && hasBody(c.Request, body)) || len(body) > 0 {
+					g.reject(c, http.StatusForbidden, "model_required", "this API key has model or spend limits, and the request does not name a model the gateway can read")
 					return
 				}
+			} else if restricted && !g.modelAllowed(key, model) {
+				g.reject(c, http.StatusForbidden, "model_not_allowed", "this API key cannot use model "+model)
+				return
 			}
 		}
 
@@ -268,20 +289,49 @@ func ModelAllowed(k *Key, model string) bool {
 	if m == "" {
 		return len(k.AllowedModels) == 0
 	}
+	// The core routes "model(high)" to "model", so match the base name too.
+	names := []string{m}
+	if base := strings.TrimSpace(thinking.ParseSuffix(m).ModelName); base != "" && base != m {
+		names = append(names, base)
+	}
 	for _, d := range k.DeniedModels {
-		if globMatch(strings.ToLower(d), m) {
-			return false
+		for _, n := range names {
+			if globMatch(strings.ToLower(d), n) {
+				return false
+			}
 		}
 	}
 	if len(k.AllowedModels) == 0 {
 		return true
 	}
+	base := names[len(names)-1]
 	for _, a := range k.AllowedModels {
-		if globMatch(strings.ToLower(a), m) {
+		if globMatch(strings.ToLower(a), base) {
 			return true
 		}
 	}
 	return false
+}
+
+// isRealtimeMint reports a request that creates a realtime client secret or
+// session.
+func isRealtimeMint(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	switch strings.TrimRight(r.URL.Path, "/") {
+	case "/v1/realtime/client_secrets", "/v1/realtime/sessions", "/v1/realtime/transcription_sessions",
+		"/v1/realtime/translations/client_secrets":
+		return true
+	}
+	return false
+}
+
+// keyIsBounded reports a key with anything that must keep applying to
+// every request it makes.
+func keyIsBounded(k *Key) bool {
+	return len(k.AllowedModels) > 0 || len(k.DeniedModels) > 0 || len(k.IPAllowlist) > 0 ||
+		k.ExpiresAt != nil || k.Limits.Any()
 }
 
 func isWebsocketUpgrade(r *http.Request) bool {
@@ -292,40 +342,115 @@ func hasBody(r *http.Request, body []byte) bool {
 	return len(body) > 0 || (r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodDelete)
 }
 
+// errAmbiguousModel reports a body that names its model (or its output
+// token limit) in a way two JSON readers could disagree on: a duplicate
+// key, a key that differs only in case, a non-string model, or a query
+// parameter that differs from the body.
+type errAmbiguousModel struct{ msg string }
+
+func (e *errAmbiguousModel) Error() string { return e.msg }
+
+// fieldsRead are the top-level fields the gateway acts on. Each may appear
+// at most once, with exactly this spelling, so the gateway reads what the
+// handler reads.
+var fieldsRead = []string{"model", "max_tokens", "max_completion_tokens", "max_output_tokens", "generationConfig"}
+
 // readModel finds the model a request names: the Gemini path
-// (/models/<model>:action), a "model" query parameter, a JSON body field, or
-// a multipart form field. The body is buffered and put back for the handler.
+// (/models/<model>:action), a JSON body field, a multipart form field, or
+// a "model" query parameter when the body names none. The body is buffered
+// and put back for the handler.
 func readModel(c *gin.Context) (string, []byte, error) {
 	r := c.Request
-	if m := geminiPathModel(r.URL.Path); m != "" {
-		body, err := bufferBody(r)
-		return m, body, err
-	}
 	body, err := bufferBody(r)
 	if err != nil {
 		return "", nil, err
 	}
-	if m := strings.TrimSpace(r.URL.Query().Get("model")); m != "" {
+	if m := geminiPathModel(r.URL.Path); m != "" {
+		if len(body) > 0 && looksJSON(body) {
+			if _, _, err := scanTopLevel(body); err != nil {
+				return "", body, err
+			}
+		}
 		return m, body, nil
 	}
-	if len(body) == 0 {
-		return "", body, nil
-	}
-	ct, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if strings.HasPrefix(ct, "multipart/") {
-		return multipartModel(body, params["boundary"]), body, nil
-	}
-	var probe struct {
-		Model json.RawMessage `json:"model"`
-	}
-	if json.Unmarshal(body, &probe) != nil || len(probe.Model) == 0 {
-		return "", body, nil
-	}
+	query := strings.TrimSpace(r.URL.Query().Get("model"))
 	var m string
-	if json.Unmarshal(probe.Model, &m) != nil {
-		return "", body, nil
+	if len(body) > 0 {
+		ct, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if strings.HasPrefix(ct, "multipart/") {
+			if m, err = multipartModel(body, params["boundary"]); err != nil {
+				return "", body, err
+			}
+		} else if looksJSON(body) {
+			var found bool
+			if m, found, err = scanTopLevel(body); err != nil {
+				return "", body, err
+			}
+			if found && m == "" {
+				return "", body, &errAmbiguousModel{"model must be a non-empty string"}
+			}
+		}
 	}
-	return strings.TrimSpace(m), body, nil
+	switch {
+	case m != "" && query != "" && query != m:
+		return "", body, &errAmbiguousModel{"the model in the query differs from the model in the body"}
+	case m != "":
+		return m, body, nil
+	default:
+		return query, body, nil
+	}
+}
+
+func looksJSON(b []byte) bool {
+	t := bytes.TrimLeft(b, " \t\r\n")
+	return len(t) > 0 && t[0] == '{'
+}
+
+// scanTopLevel walks the top-level object once. It returns the model and
+// whether a model key was present, and refuses duplicates or case variants
+// of the fields the gateway reads.
+func scanTopLevel(body []byte) (string, bool, error) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return "", false, &errAmbiguousModel{"the request body is not a JSON object"}
+	}
+	seen := map[string]bool{}
+	model, found := "", false
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return "", false, &errAmbiguousModel{"the request body is not valid JSON"}
+		}
+		key, _ := tok.(string)
+		for _, f := range fieldsRead {
+			if strings.EqualFold(key, f) {
+				if key != f || seen[f] {
+					return "", false, &errAmbiguousModel{"the request body repeats or misspells the field " + f}
+				}
+				seen[f] = true
+			}
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return "", false, &errAmbiguousModel{"the request body is not valid JSON"}
+		}
+		if key == "model" {
+			found = true
+			var v string
+			if json.Unmarshal(raw, &v) != nil {
+				return "", true, &errAmbiguousModel{"model must be a non-empty string"}
+			}
+			model = strings.TrimSpace(v)
+		}
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return "", false, &errAmbiguousModel{"the request body is not valid JSON"}
+	}
+	if dec.More() {
+		return "", false, &errAmbiguousModel{"the request body has data after the JSON object"}
+	}
+	return model, found, nil
 }
 
 // geminiPathModel reads "gemini-2.5-pro" from
@@ -345,19 +470,26 @@ func geminiPathModel(path string) string {
 	return strings.TrimSpace(rest)
 }
 
-func multipartModel(body []byte, boundary string) string {
+func multipartModel(body []byte, boundary string) (string, error) {
 	if boundary == "" {
-		return ""
+		return "", nil
 	}
 	mr := multipart.NewReader(bytes.NewReader(body), boundary)
+	model, found := "", false
 	for {
 		part, err := mr.NextPart()
-		if err != nil {
-			return ""
+		if err == io.EOF {
+			return model, nil
 		}
-		if part.FormName() == "model" {
+		if err != nil {
+			return "", &errAmbiguousModel{"the multipart body could not be read"}
+		}
+		if strings.EqualFold(part.FormName(), "model") {
+			if found || part.FormName() != "model" {
+				return "", &errAmbiguousModel{"the multipart body repeats or misspells the field model"}
+			}
 			v, _ := io.ReadAll(io.LimitReader(part, 256))
-			return strings.TrimSpace(string(v))
+			model, found = strings.TrimSpace(string(v)), true
 		}
 	}
 }

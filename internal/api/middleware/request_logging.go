@@ -566,6 +566,10 @@ func shouldLogRequest(path string) bool {
 	if strings.HasPrefix(path, "/v0/management") || strings.HasPrefix(path, "/v8/management") || strings.HasPrefix(path, "/management") {
 		return false
 	}
+	// Gateway admin and MCP responses carry new API keys and key details.
+	if strings.HasPrefix(path, "/gateway/") {
+		return false
+	}
 
 	return true
 }
